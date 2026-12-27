@@ -1,4 +1,5 @@
 use crate::config;
+use crate::finding;
 use crate::gate;
 use crate::hooks::Outcome;
 use crate::report::{Finding, Severity};
