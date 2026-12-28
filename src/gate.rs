@@ -2,7 +2,7 @@ use crate::config::CompressionConfig;
 use crate::finding;
 use crate::report::{Finding, Severity};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
@@ -259,6 +259,20 @@ pub fn scan_project(root: &Path, cfg: &CompressionConfig) -> crate::error::Resul
         if crate::util::is_test_path(&f) { continue; }
         let Ok(t) = std::fs::read_to_string(&f) else { continue; };
         let rel = f.strip_prefix(root).unwrap_or(&f).to_string_lossy().to_string();
+        let (b, red) = analyze(&t);
+        out.extend(structural(&rel, &b, &red, cfg));
+    }
+    Ok(out)
+}
+
+/// Scan an explicit list of files. Used by `rust-force scan <paths>` and the
+/// pre-commit hook. Keeps `structural` `pub(crate)` by living in the same crate.
+pub fn scan_files(root: &Path, files: &[PathBuf], cfg: &CompressionConfig) -> crate::error::Result<Vec<Finding>> {
+    if !cfg.enforce { return Ok(vec![]); }
+    let mut out = Vec::new();
+    for f in files.iter().filter(|f| f.is_file()) {
+        let Ok(t) = std::fs::read_to_string(f) else { continue };
+        let rel = f.strip_prefix(root).unwrap_or(f).to_string_lossy().to_string();
         let (b, red) = analyze(&t);
         out.extend(structural(&rel, &b, &red, cfg));
     }

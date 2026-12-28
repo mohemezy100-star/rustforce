@@ -1,0 +1,19 @@
+{
+  "enforcement": {
+    "max_unsafe_blocks": 0,
+    "stale_after_months": 24,
+    "run_audit": true,
+    "run_deny": true,
+    "auto_fix": true,
+    "ignore_paths": []
+  },
+  "compression": {
+    "enforce": true,
+    "min_compression_ratio": 0.25,
+    "max_fn_lines": 50,
+    "max_cyclomatic": 10,
+    "max_nesting": 4,
+    "max_lines_per_item": 25,
+    "min_lines_for_ratio": 40
+  }
+}

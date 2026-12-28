@@ -1,10 +1,17 @@
 use rust_force::config::CompressionConfig;
+use rust_force::engine;
 use rust_force::gate;
+use rust_force::integrations::Agent;
 use serde_json::json;
 
 fn loose() -> CompressionConfig {
-    CompressionConfig { min_lines_for_ratio: 1_000_000, ..Default::default() }
+    CompressionConfig {
+        min_lines_for_ratio: 1_000_000,
+        ..Default::default()
+    }
 }
+
+// ── compression gate ────────────────────────────────────────────────
 
 #[test]
 fn blocks_uncompressed_rewrite() {
@@ -55,23 +62,84 @@ fn detects_clone_on_temporary() {
     assert!(r.findings.iter().any(|f| f.rule == "RF552"));
 }
 
+// ── hook pipeline ───────────────────────────────────────────────────
+
 #[test]
 fn hook_blocks_uncompressed_write() {
     let root = tempfile::tempdir().expect("tempdir");
     let src = root.path().join("src");
     std::fs::create_dir_all(&src).unwrap();
-    // خفض العتبة حتى يُحجب الملف الصغير (14 سطرًا) بقاعدة RF500
-    std::fs::write(root.path().join(".rust-force.json"),
-        r#"{"compression":{"min_lines_for_ratio":4}}"#).unwrap();
+    std::fs::write(
+        root.path().join(".rust-force.json"),
+        r#"{\"compression\":{\"min_lines_for_ratio\":4}}"#,
+    )
+    .unwrap();
     let existing = src.join("lib.rs");
     let long = "pub fn a(x: u32) -> u32 {\n    let mut s = 0;\n    for i in 0..x {\n        s += i;\n    }\n    s\n}\n\
                 pub fn b(x: u32) -> u32 {\n    let mut s = 1;\n    for i in 1..x {\n        s *= i;\n    }\n    s\n}\n";
     std::fs::write(&existing, long).unwrap();
     let payload = json!({
-        "hook_event_name": "PreToolUse", "tool_name": "Write",
-        "tool_input": { "file_path": existing, "content": long }, "cwd": root.path()
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Write",
+        "tool_input": { "file_path": existing, "content": long }
     });
     let o = rust_force::hooks::evaluate("claude", None, root.path(), &payload);
     assert_eq!(o.code, 2);
     assert!(o.reason.unwrap_or_default().contains("RF500"));
+}
+
+#[test]
+fn edit_tool_routes_through_gate() {
+    let root = tempfile::tempdir().unwrap();
+    let src = root.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(
+        root.path().join(".rust-force.json"),
+        r#"{\"compression\":{\"min_lines_for_ratio\":4}}"#,
+    )
+    .unwrap();
+    let f = src.join("lib.rs");
+    let long = "pub fn a(x: u32) -> u32 {\n    let mut s = 0;\n    for i in 0..x {\n        s += i;\n    }\n    s\n}\n\
+                pub fn b(x: u32) -> u32 {\n    let mut s = 1;\n    for i in 1..x {\n        s *= i;\n    }\n    s\n}\n";
+    std::fs::write(&f, long).unwrap();
+
+    let input = json!({
+        "file_path": f,
+        "old_string": "    s\n}",
+        "new_string": "    let _ = s;\n    s\n}"
+    });
+    let o = engine::tool_hook("claude", root.path(), "Edit", &input, "");
+    assert_eq!(o.code, 2, "Edit must pass through the gate: {:?}", o.reason);
+}
+
+#[test]
+fn dangerous_bash_is_blocked() {
+    let root = tempfile::tempdir().unwrap();
+    let input = json!({"command": "rm -rf /"});
+    let o = engine::tool_hook("claude", root.path(), "Bash", &input, "");
+    assert_eq!(o.code, 2);
+    assert!(o.reason.unwrap_or_default().contains("RF100"));
+}
+
+// ── agent adapters ──────────────────────────────────────────────────
+
+#[test]
+fn claude_and_qoder_share_output_format() {
+    let c = Agent::for_name("claude").ctx("hi");
+    let q = Agent::for_name("qoder").ctx("hi");
+    assert_eq!(c, q);
+    assert_eq!(c["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+    assert_eq!(c["hookSpecificOutput"]["additionalContext"], "hi");
+}
+
+#[test]
+fn codex_uses_system_message() {
+    let c = Agent::for_name("codex").ctx("hi");
+    assert_eq!(c["systemMessage"], "hi");
+}
+
+#[test]
+fn unknown_agent_falls_back_to_claude() {
+    let u = Agent::for_name("some-future-agent").ctx("hi");
+    assert_eq!(u["hookSpecificOutput"]["additionalContext"], "hi");
 }
