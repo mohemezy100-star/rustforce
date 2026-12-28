@@ -3,20 +3,13 @@ use std::{io::ErrorKind, path::Path};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Config {
-    pub enforcement: EnforcementConfig,
-    pub compression: CompressionConfig,
-}
+pub struct Config { pub enforcement: EnforcementConfig, pub compression: CompressionConfig }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EnforcementConfig {
-    pub max_unsafe_blocks: usize,
-    pub run_audit: bool,
-    pub run_deny: bool,
-    pub auto_fix: bool,
-    pub strict_tool_missing: bool,
-    pub ignore_paths: Vec<String>,
+    pub max_unsafe_blocks: usize, pub run_audit: bool, pub run_deny: bool,
+    pub auto_fix: bool, pub strict_tool_missing: bool, pub ignore_paths: Vec<String>,
 }
 impl Default for EnforcementConfig {
     fn default() -> Self {
@@ -28,12 +21,8 @@ impl Default for EnforcementConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CompressionConfig {
-    pub enforce: bool,
-    pub min_compression_ratio: f64,
-    pub max_fn_lines: usize,
-    pub max_cyclomatic: u32,
-    pub max_nesting: usize,
-    pub max_lines_per_item: usize,
+    pub enforce: bool, pub min_compression_ratio: f64, pub max_fn_lines: usize,
+    pub max_cyclomatic: u32, pub max_nesting: usize, pub max_lines_per_item: usize,
     pub min_lines_for_ratio: usize,
 }
 impl Default for CompressionConfig {
@@ -54,8 +43,7 @@ pub fn load(root: &Path) -> anyhow::Result<Config> {
         Err(e) => return Err(e.into()),
     };
     let c = &cfg.compression;
-    anyhow::ensure!((0.0..1.0).contains(&c.min_compression_ratio),
-        "min_compression_ratio must be in [0, 1)");
+    anyhow::ensure!((0.0..1.0).contains(&c.min_compression_ratio), "min_compression_ratio must be in [0, 1)");
     anyhow::ensure!(c.max_fn_lines > 0 && c.max_cyclomatic > 0 && c.max_lines_per_item > 0,
         "compression thresholds must be positive");
     Ok(cfg)

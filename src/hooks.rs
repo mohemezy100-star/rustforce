@@ -34,20 +34,31 @@ pub fn evaluate(agent: &str, event_hint: Option<&str>, root: &Path, payload: &Va
 }
 
 fn verify_post(root: &Path, cwd: Option<&Path>, input: &Value) -> Outcome {
-    let Some(raw) = input.get("file_path").or_else(|| input.get("filePath")).and_then(Value::as_str) else {
-        return Outcome::allow();
-    };
+    let mut paths = input.get("file_path").or_else(|| input.get("filePath"))
+        .and_then(Value::as_str).map(PathBuf::from).into_iter().collect::<Vec<_>>();
+    if paths.is_empty() {
+        if let Some(patch) = input.get("patch").or_else(|| input.get("input"))
+            .or_else(|| input.get("command")).and_then(Value::as_str) {
+            paths = crate::engine::patch_paths(patch);
+        }
+    }
+    if paths.is_empty() { return Outcome::allow(); }
     let cfg = match crate::config::load(root) {
         Ok(c) => c,
         Err(e) => return Outcome::warn(format!("PostToolUse config error: {e}")),
     };
-    let raw = PathBuf::from(raw);
-    let path = if raw.is_absolute() { raw } else { cwd.unwrap_or(root).join(raw) };
-    let findings = match gate::scan_files(root, &[path], &cfg.compression, cfg.enforcement.max_unsafe_blocks, &cfg.enforcement.ignore_paths) {
+    let base = cwd.unwrap_or(root);
+    let paths: Vec<PathBuf> = paths.into_iter()
+        .map(|p| if p.is_absolute() { p } else { base.join(p) }).collect();
+    let findings = match gate::scan_files(root, &paths, &cfg.compression,
+        cfg.enforcement.max_unsafe_blocks, &cfg.enforcement.ignore_paths) {
         Ok(v) => v,
         Err(e) => return Outcome::warn(format!("PostToolUse scan failed: {e}")),
     };
-    let issues: Vec<&Finding> = findings.iter().filter(|f| f.severity != crate::report::Severity::Info).collect();
+    let issues: Vec<&Finding> = findings.iter()
+        .filter(|f| f.severity != crate::report::Severity::Info).collect();
     if issues.is_empty() { return Outcome::allow(); }
-    Outcome::warn(issues.iter().take(8).map(|f| format!("{}: {}", f.rule, f.message)).collect::<Vec<_>>().join("\n"))
+    Outcome::warn(issues.iter().take(8)
+        .map(|f| format!("{}: {}", f.rule, f.message))
+        .collect::<Vec<_>>().join("\n"))
 }

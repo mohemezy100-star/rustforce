@@ -51,6 +51,21 @@ fn patch_targets(root: &Path, patch: &str, findings: &mut Vec<Finding>) {
     if count == 0 { findings.push(finding!("RF902", Error, "patch contains no verifiable file targets")); }
 }
 
+pub fn patch_paths(patch: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for line in patch.lines() {
+        let raw = line.strip_prefix("*** Add File: ")
+            .or_else(|| line.strip_prefix("*** Update File: "))
+            .or_else(|| line.strip_prefix("rename to "))
+            .or_else(|| line.strip_prefix("+++ b/"));
+        if let Some(raw) = raw {
+            let path = PathBuf::from(raw.trim());
+            if !paths.contains(&path) { paths.push(path); }
+        }
+    }
+    paths
+}
+
 fn apply_edits(input: &Value, before: &str) -> Option<String> {
     let edits: Vec<&Value> = input.get("edits").and_then(Value::as_array)
         .map(|v| v.iter().collect()).unwrap_or_else(|| vec![input]);

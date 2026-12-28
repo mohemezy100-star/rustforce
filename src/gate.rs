@@ -36,8 +36,8 @@ fn cfg_test(attrs: &[syn::Attribute]) -> bool {
             _ => false,
         }
     }
-    attrs.iter().any(|a| a.path().is_ident("cfg")
-        && a.parse_args::<Meta>().map(|m| required_test(&m)).unwrap_or(false))
+    attrs.iter().any(|a| a.path().is_ident("test") || (a.path().is_ident("cfg")
+        && a.parse_args::<Meta>().map(|m| required_test(&m)).unwrap_or(false)))
 }
 fn is_unit(sig: &syn::Signature) -> bool {
     matches!(&sig.output, syn::ReturnType::Default)
@@ -216,7 +216,7 @@ pub fn check(file: &str, before: Option<&str>, after: &str, cfg: &CompressionCon
     let b = analyze(after); let old = before.map(analyze);
     let base = old.as_ref().map_or(0, |x| x.code_lines);
     let added = b.items.saturating_sub(old.as_ref().map_or(0, |x| x.items));
-    let ceiling = match old {
+    let ceiling = match old.as_ref() {
         Some(_) => ((base as f64 * (1.0 - cfg.min_compression_ratio)).ceil() as usize)
             .max(cfg.min_lines_for_ratio) + added * cfg.max_lines_per_item,
         None => (b.items.max(1) * cfg.max_lines_per_item).max(cfg.min_lines_for_ratio),
@@ -267,7 +267,7 @@ pub fn scan_files(root: &Path, paths: &[PathBuf], cfg: &CompressionConfig, max_u
     }
     Ok(out)
 }
-pub fn scan_git_index(root: &Path, paths: &[PathBuf], cfg: &CompressionConfig, max_unsafe: usize) -> anyhow::Result<Vec<Finding>> {
+pub fn scan_git_index(root: &Path, paths: &[PathBuf], cfg: &CompressionConfig, max_unsafe: usize, ignore: &[String]) -> anyhow::Result<Vec<Finding>> {
     let mut out = Vec::new();
     for path in paths {
         let rel = if path.is_absolute() {
@@ -279,7 +279,11 @@ pub fn scan_git_index(root: &Path, paths: &[PathBuf], cfg: &CompressionConfig, m
         if rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
             out.push(finding!("RF115", Error, format!("invalid index path: {}", path.display()))); continue;
         }
+        if crate::util::is_test_path(&rel) { continue; }
         let name = rel.to_string_lossy().replace('\\', "/");
+        if ignore.iter().any(|p| name == p.trim_matches('/') || name.starts_with(&format!("{}/", p.trim_matches('/')))) {
+            continue;
+        }
         let output = std::process::Command::new("git").args(["show", &format!(":{name}")]).current_dir(root).output();
         let output = match output {
             Ok(o) if o.status.success() => o,

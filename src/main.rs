@@ -33,15 +33,30 @@ fn hook(agent: &str, event: Option<&str>, root: &Path) -> ! {
         Ok(a) => a,
         Err(e) => { eprintln!("RF905: {e}"); std::process::exit(2); }
     };
-    let outcome = hooks::handle_stdin(agent, event, root);
-    if let Some(reason) = &outcome.reason { eprintln!("{reason}"); }
+    let event = event.unwrap_or("PreToolUse");
+    let outcome = hooks::handle_stdin(agent, Some(event), root);
+    if outcome.code == 2 {
+        let reason = outcome.reason.as_deref().unwrap_or("policy denied");
+        if let Some(denial) = adapter.denial(event, reason) {
+            println!("{denial}");
+            std::process::exit(0);
+        }
+        eprintln!("{reason}");
+    }
     if outcome.code == 0 {
-        if let Some(context) = &outcome.context {
-            println!("{}", adapter.context(event.unwrap_or("PreToolUse"), context));
+        let context = match (&outcome.reason, &outcome.context) {
+            (Some(reason), Some(context)) => Some(format!("{reason}\n{context}")),
+            (Some(reason), None) => Some(reason.clone()),
+            (None, context) => context.clone(),
+        };
+        if let Some(context) = context {
+            let output = adapter.context(event, &context);
+            if !output.is_null() { println!("{output}"); }
         }
     }
     std::process::exit(outcome.code)
 }
+
 fn compress(file: &Option<PathBuf>, root: &Path) -> anyhow::Result<i32> {
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input)?;
@@ -64,7 +79,7 @@ fn scan(index: bool, paths: &[PathBuf], root: &Path) -> anyhow::Result<i32> {
     let fs = if paths.is_empty() {
         gate::scan_project(root, &cfg.compression, cfg.enforcement.max_unsafe_blocks, &cfg.enforcement.ignore_paths)?
     } else if index {
-        gate::scan_git_index(root, paths, &cfg.compression, cfg.enforcement.max_unsafe_blocks)?
+        gate::scan_git_index(root, paths, &cfg.compression, cfg.enforcement.max_unsafe_blocks, &cfg.enforcement.ignore_paths)?
     } else {
         gate::scan_files(root, paths, &cfg.compression, cfg.enforcement.max_unsafe_blocks, &cfg.enforcement.ignore_paths)?
     };

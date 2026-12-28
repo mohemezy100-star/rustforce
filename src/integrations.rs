@@ -4,6 +4,7 @@ use std::path::Path;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Agent { Claude, Qoder, Codex, OpenCode }
+
 impl Agent {
     pub fn parse(name: &str) -> anyhow::Result<Self> {
         match name.to_ascii_lowercase().as_str() {
@@ -14,19 +15,36 @@ impl Agent {
             _ => anyhow::bail!("unsupported agent: {name}"),
         }
     }
+
     pub fn context(self, event: &str, text: &str) -> Value {
         match self {
-            Self::Claude | Self::Qoder | Self::Codex => json!({
+            Self::Claude | Self::Qoder => json!({
                 "hookSpecificOutput": { "hookEventName": event, "additionalContext": text }
             }),
+            Self::Codex => json!({ "systemMessage": text }),
             Self::OpenCode => Value::Null,
         }
     }
+
+    pub fn denial(self, event: &str, reason: &str) -> Option<Value> {
+        match self {
+            Self::Claude | Self::Qoder | Self::Codex => Some(json!({
+                "hookSpecificOutput": {
+                    "hookEventName": event,
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": reason
+                }
+            })),
+            Self::OpenCode => None,
+        }
+    }
 }
+
 fn missing(rule: &str, name: &str, strict: bool, e: std::io::Error) -> Finding {
     Finding::new(rule, if strict { Severity::Error } else { Severity::Warning },
         format!("{name} unavailable: {e}"))
 }
+
 pub fn run_audit(root: &Path, strict: bool) -> Vec<Finding> {
     let output = match std::process::Command::new("cargo").args(["audit", "--json"]).current_dir(root).output() {
         Ok(o) => o, Err(e) => return vec![missing("RF200", "cargo-audit", strict, e)],
@@ -47,6 +65,7 @@ pub fn run_audit(root: &Path, strict: bool) -> Vec<Finding> {
     }
     out
 }
+
 pub fn run_deny(root: &Path, strict: bool) -> Vec<Finding> {
     let output = match std::process::Command::new("cargo").args(["deny", "check"]).current_dir(root).output() {
         Ok(o) => o, Err(e) => return vec![missing("RF201", "cargo-deny", strict, e)],
@@ -58,6 +77,7 @@ pub fn run_deny(root: &Path, strict: bool) -> Vec<Finding> {
     if out.is_empty() { out.push(finding!("RF201", Error, format!("cargo-deny failed: {}", output.status))); }
     out
 }
+
 pub fn run_freshness(root: &Path, strict: bool) -> Vec<Finding> {
     let output = match std::process::Command::new("cargo").args(["outdated", "--depth", "1", "--exit-code", "1", "--color", "never"])
         .current_dir(root).output() {
@@ -69,10 +89,31 @@ pub fn run_freshness(root: &Path, strict: bool) -> Vec<Finding> {
         _ => vec![finding!("RF210", Error, format!("cargo-outdated failed: {}", output.status))],
     }
 }
+
 pub fn run_enforcement(root: &Path, cfg: &crate::config::EnforcementConfig) -> Vec<Finding> {
     let mut out = Vec::new();
     if cfg.run_audit { out.extend(run_audit(root, cfg.strict_tool_missing)); }
     if cfg.run_deny { out.extend(run_deny(root, cfg.strict_tool_missing)); }
     out.extend(run_freshness(root, cfg.strict_tool_missing));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pre_tool_denial_uses_each_native_contract() {
+        for agent in [Agent::Claude, Agent::Qoder, Agent::Codex] {
+            let output = agent.denial("PreToolUse", "policy denial").unwrap();
+            assert_eq!(output["hookSpecificOutput"]["permissionDecision"], "deny");
+            assert_eq!(output["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+        }
+        assert!(Agent::OpenCode.denial("PreToolUse", "policy denial").is_none());
+    }
+
+    #[test]
+    fn codex_context_uses_system_message() {
+        assert_eq!(Agent::Codex.context("PostToolUse", "checked")["systemMessage"], "checked");
+    }
 }

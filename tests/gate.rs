@@ -116,9 +116,9 @@ fn autofix_write_rejects_stale_source() {
     std::fs::write(root.path().join("a.rs"), "fn original() {}\n").unwrap();
     std::fs::write(root.path().join("a.rs"), "fn changed() {}\n").unwrap();
     let error = security::safe_write_if_unchanged(root.path(), None, Path::new("a.rs"),
-        "fn original() {}\\n", b"fn fixed() {}\n").unwrap_err();
+        "fn original() {}\n", b"fn fixed() {}\n").unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
-    assert_eq!(std::fs::read_to_string(root.path().join("a.rs")).unwrap(), "fn changed() {}\\n");
+    assert_eq!(std::fs::read_to_string(root.path().join("a.rs")).unwrap(), "fn changed() {}\n");
 }
 
 #[test]
@@ -127,6 +127,22 @@ fn relative_paths_resolve_from_supplied_cwd() {
     std::fs::create_dir(root.path().join("src")).unwrap();
     std::fs::write(root.path().join("src/lib.rs"), "pub fn f() { return; }\n").unwrap();
     assert!(security::safe_read(root.path(), Some(root.path()), Path::new("src/lib.rs")).unwrap().contains("return"));
+}
+
+#[test]
+fn git_index_scan_skips_test_sources() {
+    let root = tempfile::tempdir().unwrap();
+    let findings = gate::scan_git_index(root.path(), &[Path::new("tests/long.rs").into()], &loose(), 0, &[]).unwrap();
+    assert!(findings.is_empty());
+}
+
+#[test]
+fn git_index_rejects_paths_outside_root() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let file = outside.path().join("escape.rs");
+    let findings = gate::scan_git_index(root.path(), &[file], &loose(), 0, &[]).unwrap();
+    assert!(findings.iter().any(|f| f.rule == "RF115" && f.severity == Severity::Error));
 }
 
 #[test]
@@ -152,6 +168,22 @@ fn post_tool_use_reports_without_blocking() {
     let payload = json!({"hook_event_name":"PostToolUse","tool_input":{
         "file_path":"src/lib.rs","cwd":root.path()}});
     let outcome = hooks::evaluate("claude", None, root.path(), &payload);
+    assert_eq!(outcome.code, 0);
+    assert!(outcome.reason.is_some());
+}
+
+#[test]
+fn post_tool_use_scans_apply_patch_target() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("src")).unwrap();
+    std::fs::write(root.path().join("src/lib.rs"), "pub fn f() { return; }\n").unwrap();
+    let payload = json!({
+        "hook_event_name":"PostToolUse",
+        "cwd":root.path(),
+        "tool_name":"apply_patch",
+        "tool_input":{"command":"*** Begin Patch\n*** Update File: src/lib.rs\n*** End Patch"}
+    });
+    let outcome = hooks::evaluate("codex", None, root.path(), &payload);
     assert_eq!(outcome.code, 0);
     assert!(outcome.reason.is_some());
 }
