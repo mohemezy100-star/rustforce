@@ -4,92 +4,111 @@ use crate::report::{Finding, Severity};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-fn s<'a>(i: &'a Value, ks: &[&str]) -> Option<&'a str> {
-    ks.iter().find_map(|k| i.get(*k).and_then(Value::as_str))
+fn s<'a>(input: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|key| input.get(*key).and_then(Value::as_str))
 }
 
-fn p(i: &Value) -> Option<PathBuf> {
-    s(i, &["filePath", "file_path", "path"]).map(PathBuf::from)
+fn p(input: &Value) -> Option<PathBuf> {
+    s(input, &["filePath", "file_path", "path"]).map(PathBuf::from)
 }
 
-fn fmt<'a>(it: impl Iterator<Item = &'a Finding>, sep: &str) -> String {
-    it.take(6).map(|f| format!("{}: {}", f.rule, f.message))
-        .collect::<Vec<_>>().join(sep)
+fn fmt<'a>(findings: impl Iterator<Item = &'a Finding>, separator: &str) -> String {
+    findings.take(6).map(|finding| format!("{}: {}", finding.rule, finding.message))
+        .collect::<Vec<_>>().join(separator)
 }
 
 /// Edit + MultiEdit → unified candidate reconstruction.
-/// Single Edit is just a MultiEdit with one element; `input` itself is the item.
 fn edit_candidate(input: &Value, before: &str) -> Option<String> {
-    let edits: Vec<&Value> = match input.get("edits").and_then(Value::as_array) {
-        Some(a) => a.iter().collect(),
-        None => vec![input],
-    };
-    let mut out = before.to_string();
-    for e in edits {
-        let old = s(e, &["old_string", "oldString", "search"])?;
-        let new = s(e, &["new_string", "newString", "replace"]).unwrap_or("");
-        if !out.contains(old) { return None; }
-        out = out.replacen(old, new, 1);
+    let edits: Vec<&Value> = input.get("edits").and_then(Value::as_array)
+        .map(|items| items.iter().collect()).unwrap_or_else(|| vec![input]);
+    let mut output = before.to_owned();
+    for edit in edits {
+        let old = s(edit, &["old_string", "oldString", "search"])?;
+        let new = s(edit, &["new_string", "newString", "replace"]).unwrap_or("");
+        if !output.contains(old) { return None; }
+        output = output.replacen(old, new, 1);
     }
-    Some(out)
+    Some(output)
 }
 
-pub fn tool_hook(agent: &str, root: &Path, tool: &str, input: &Value, prefix: &str) -> Outcome {
-    let mut fs = Vec::new();
-
-    if let Some(c) = s(input, &["command"])        { fs.extend(security::scan_command(c)); }
-    if let Some(fp) = p(input)                     { fs.extend(security::check_file_target(root, &fp)); }
-    for k in ["content", "new_string", "newString"] {
-        if let Some(c) = s(input, &[k]) { fs.extend(security::scan_text(k, c)); }
+fn scan_security(root: &Path, tool: &str, input: &Value) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    if let Some(command) = s(input, &["command"]) {
+        findings.extend(security::scan_command(command));
+    }
+    if let Some(file) = p(input) {
+        findings.extend(security::check_file_target(root, &file));
+    }
+    for key in ["content", "new_string", "newString"] {
+        if let Some(content) = s(input, &[key]) {
+            findings.extend(security::scan_text(key, content));
+        }
     }
     if let Some(edits) = input.get("edits").and_then(Value::as_array) {
-        for c in edits.iter().filter_map(|e| s(e, &["new_string", "newString"])) {
-            fs.extend(security::scan_text("edit", c));
+        for content in edits.iter().filter_map(|edit| s(edit, &["new_string", "newString"])) {
+            findings.extend(security::scan_text("edit", content));
         }
     }
     if tool.eq_ignore_ascii_case("apply_patch") || input.get("patch").is_some() {
-        scan_patch(root, input, &mut fs);
+        scan_patch(root, input, &mut findings);
     }
-
-    let cfg = config::load(root).unwrap_or_default();
-    let mut ctx = None;
-    if let Some(fp) = p(input) {
-        let before = std::fs::read_to_string(&fp).ok();
-        if let Some(cand) = s(input, &["content"]).map(str::to_string)
-            .or_else(|| before.as_deref().and_then(|b| edit_candidate(input, b)))
-        {
-            let rel = fp.strip_prefix(root).unwrap_or(&fp).to_string_lossy().to_string();
-            let g = gate::check(&rel, before.as_deref(), &cand, &cfg.compression);
-            fs.extend(g.findings);
-            ctx = Some(gate::contract(&rel, before.as_deref(), &cfg.compression));
-        }
-    }
-
-    let errs: Vec<_> = fs.iter().filter(|f| f.severity == Severity::Error).collect();
-    if !errs.is_empty() {
-        let head = if prefix.is_empty() { format!("blocked {agent}/{tool}") }
-                   else { format!("{prefix} {tool}") };
-        let tail = ctx.as_ref().map(|c| format!("\n{c}")).unwrap_or_default();
-        return Outcome::block(format!("{head}\n{}{tail}", fmt(errs.into_iter(), "\n")));
-    }
-
-    if prefix.is_empty() {
-        let warns: Vec<_> = fs.iter().filter(|f| f.severity == Severity::Warning).collect();
-        if !warns.is_empty() {
-            return Outcome::warn(format!("warning: {}", fmt(warns.into_iter(), "; "))).ctx(ctx);
-        }
-    }
-    Outcome::allow().ctx(ctx)
+    findings
 }
 
-fn scan_patch(root: &Path, input: &Value, fs: &mut Vec<Finding>) {
-    let Some(p) = s(input, &["patch", "input"]) else { return };
-    fs.extend(security::scan_text("patch", p));
-    for l in p.lines() {
-        for pre in ["*** Add File: ", "*** Update File: ", "*** Delete File: "] {
-            if let Some(path) = l.strip_prefix(pre).map(str::trim) {
+fn gate_candidate(root: &Path, input: &Value, config: &crate::config::Config)
+    -> (Vec<Finding>, Option<String>)
+{
+    let Some(file) = p(input) else { return (Vec::new(), None) };
+    let before = std::fs::read_to_string(&file).ok();
+    let candidate = s(input, &["content"]).map(str::to_owned)
+        .or_else(|| before.as_deref().and_then(|text| edit_candidate(input, text)));
+    let Some(candidate) = candidate else { return (Vec::new(), None) };
+    let relative = file.strip_prefix(root).unwrap_or(&file).to_string_lossy().into_owned();
+    let report = gate::check(&relative, before.as_deref(), &candidate, &config.compression);
+    let context = gate::contract(&relative, before.as_deref(), &config.compression);
+    (report.findings, Some(context))
+}
+
+fn outcome(
+    agent: &str,
+    tool: &str,
+    prefix: &str,
+    findings: Vec<Finding>,
+    context: Option<String>,
+) -> Outcome {
+    let errors: Vec<_> = findings.iter().filter(|finding| finding.severity == Severity::Error).collect();
+    if !errors.is_empty() {
+        let header = if prefix.is_empty() { format!("blocked {agent}/{tool}") }
+                     else { format!("{prefix} {tool}") };
+        let tail = context.as_ref().map(|value| format!("\n{value}")).unwrap_or_default();
+        return Outcome::block(format!("{header}\n{}{tail}", fmt(errors.into_iter(), "\n")));
+    }
+    if prefix.is_empty() {
+        let warnings = findings.iter().filter(|finding| finding.severity == Severity::Warning);
+        let warning = fmt(warnings, "; ");
+        if !warning.is_empty() {
+            return Outcome::warn(format!("warning: {warning}")).ctx(context);
+        }
+    }
+    Outcome::allow().ctx(context)
+}
+
+pub fn tool_hook(agent: &str, root: &Path, tool: &str, input: &Value, prefix: &str) -> Outcome {
+    let mut findings = scan_security(root, tool, input);
+    let config = config::load(root).unwrap_or_default();
+    let (gate_findings, context) = gate_candidate(root, input, &config);
+    findings.extend(gate_findings);
+    outcome(agent, tool, prefix, findings, context)
+}
+
+fn scan_patch(root: &Path, input: &Value, findings: &mut Vec<Finding>) {
+    let Some(patch) = s(input, &["patch", "input"]) else { return };
+    findings.extend(security::scan_text("patch", patch));
+    for line in patch.lines() {
+        for prefix in ["*** Add File: ", "*** Update File: ", "*** Delete File: "] {
+            if let Some(path) = line.strip_prefix(prefix).map(str::trim) {
                 if !Path::new(path).starts_with(root) {
-                    fs.push(finding!("RF111", Error, format!("patch traversal: {path}")));
+                    findings.push(finding!("RF111", Error, format!("patch traversal: {path}")));
                 }
             }
         }
