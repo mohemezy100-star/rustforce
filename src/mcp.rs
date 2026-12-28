@@ -31,10 +31,10 @@ fn result(id: Value, mut body: Value, modern: bool, cacheable: bool) -> Value {
     if modern {
         if let Some(obj) = body.as_object_mut() {
             obj.insert("_meta".into(), info());
+            obj.insert("resultType".into(), json!("complete"));
             if cacheable {
                 obj.insert("ttlMs".into(), json!(30_000));
                 obj.insert("cacheScope".into(), json!("private"));
-                obj.insert("resultType".into(), json!("complete"));
             }
         }
     }
@@ -148,6 +148,23 @@ mod tests {
         let list = handle(&json!({"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":MODERN}}}), root).unwrap();
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 4);
         assert_eq!(list["result"]["cacheScope"], "private");
+    }
+
+    #[test]
+    fn modern_tool_results_have_required_type() {
+        let root = tempfile::tempdir().unwrap();
+        let request = json!({
+            "jsonrpc":"2.0", "id":4, "method":"tools/call",
+            "params":{
+                "_meta":{"io.modelcontextprotocol/protocolVersion":MODERN},
+                "name":"compression_contract",
+                "arguments":{"file":"src/lib.rs"}
+            }
+        });
+        let response = handle(&request, root.path()).unwrap();
+        assert_eq!(response["result"]["resultType"], "complete");
+        assert_eq!(response["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], SERVER);
+        assert!(response["result"].get("cacheScope").is_none());
     }
 
     #[test]
