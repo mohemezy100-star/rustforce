@@ -11,7 +11,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: rust-force-${ github.ref }
+  group: rust-force-v2-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${ matrix.os }
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable

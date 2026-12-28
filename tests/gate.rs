@@ -97,6 +97,55 @@ fn codex_apply_patch_command_payload_is_supported() {
 
 #[cfg(unix)]
 #[test]
+fn apply_patch_new_unsafe_rust_is_blocked_before_execution() {
+    let root = tempfile::tempdir().unwrap();
+    let patch = r#"*** Begin Patch
+*** Add File: src/new.rs
++pub unsafe fn run() {}
+*** End Patch"#;
+    let outcome = engine::tool_hook("codex", root.path(), "apply_patch",
+        &json!({"command":patch,"cwd":root.path()}), "");
+    assert_eq!(outcome.code, 2);
+    assert!(outcome.reason.unwrap().contains("RF520"));
+}
+
+#[test]
+fn apply_patch_update_checks_reconstructed_rust() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("src")).unwrap();
+    std::fs::write(root.path().join("src/lib.rs"),
+        "pub fn value() -> u32 {\n    1\n}\n").unwrap();
+    let patch = r#"*** Begin Patch
+*** Update File: src/lib.rs
+@@
+ pub fn value() -> u32 {
+-    1
++    unsafe { 1 }
+ }
+*** End Patch"#;
+    let outcome = engine::tool_hook("codex", root.path(), "apply_patch",
+        &json!({"command":patch,"cwd":root.path()}), "");
+    assert_eq!(outcome.code, 2);
+    assert!(outcome.reason.unwrap().contains("RF520"));
+}
+
+#[test]
+fn apply_patch_ambiguous_update_fails_closed() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("src")).unwrap();
+    std::fs::write(root.path().join("src/lib.rs"), "pub fn value() -> u32 { 1 }\n").unwrap();
+    let patch = r#"*** Begin Patch
+*** Update File: src/lib.rs
+@@
++pub fn other() {}
+*** End Patch"#;
+    let outcome = engine::tool_hook("codex", root.path(), "apply_patch",
+        &json!({"command":patch,"cwd":root.path()}), "");
+    assert_eq!(outcome.code, 2);
+    assert!(outcome.reason.unwrap().contains("insertion-only"));
+}
+
+#[test]
 fn capability_io_rejects_symlinks_and_escape() {
     use std::os::unix::fs::symlink;
     let root = tempfile::tempdir().unwrap();
