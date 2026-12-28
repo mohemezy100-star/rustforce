@@ -1,0 +1,21 @@
+{
+  "hooks": {
+    "PreToolUse": [{
+      "matcher": "^(Bash|Write|Edit|apply_patch|MultiEdit)$",
+      "hooks": [{
+        "type": "command",
+        "command": "rust-force hook codex",
+        "timeout": 30,
+        "statusMessage": "Checking Rust-FORCE policy"
+      }]
+    }],
+    "PostToolUse": [{
+      "matcher": "^(Write|Edit|apply_patch|MultiEdit)$",
+      "hooks": [{
+        "type": "command",
+        "command": "rust-force hook codex PostToolUse",
+        "timeout": 30
+      }]
+    }]
+  }
+}

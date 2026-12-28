@@ -1,12 +1,12 @@
 {
   "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash",
-        "hooks": [
-          { "type": "command", "command": "rust-force hook claude" }
-        ]
-      }
-    ]
+    "PreToolUse": [{
+      "matcher": "^(Write|Edit|MultiEdit|NotebookEdit|Bash|apply_patch)$",
+      "hooks": [{ "type": "command", "command": "rust-force hook claude", "timeout": 30 }]
+    }],
+    "PostToolUse": [{
+      "matcher": "^(Write|Edit|MultiEdit|NotebookEdit|apply_patch)$",
+      "hooks": [{ "type": "command", "command": "rust-force hook claude PostToolUse", "timeout": 30 }]
+    }]
   }
 }

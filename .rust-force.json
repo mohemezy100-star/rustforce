@@ -1,11 +1,11 @@
 {
   "enforcement": {
     "max_unsafe_blocks": 0,
-    "stale_after_months": 24,
     "run_audit": true,
     "run_deny": true,
     "auto_fix": true,
-    "ignore_paths": []
+    "strict_tool_missing": false,
+    "ignore_paths": ["target", "vendor"]
   },
   "compression": {
     "enforce": true,

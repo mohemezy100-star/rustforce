@@ -1,13 +1,15 @@
-rust-force/
+rustforce/
 ├── Cargo.toml
+├── .rust-force.json
+├── deny.toml
+├── .claude/settings.json
+├── .qoder/settings.json
+├── .codex/hooks.json
+├── .opencode/plugins/rust-force.ts
 ├── src/
-│   ├── lib.rs
-│   ├── main.rs
+│   ├── autofix.rs
 │   ├── config.rs
-│   ├── context.rs
-│   ├── discovery.rs
 │   ├── engine.rs
-│   ├── error.rs
 │   ├── gate.rs
 │   ├── hooks.rs
 │   ├── inspect.rs
@@ -17,5 +19,4 @@ rust-force/
 │   ├── report.rs
 │   ├── security.rs
 │   └── util.rs
-└── tests/
-    └── gate.rs
+└── tests/gate.rs

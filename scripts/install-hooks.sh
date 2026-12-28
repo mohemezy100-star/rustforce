@@ -1,34 +1,27 @@
 #!/usr/bin/env bash
-# Install the rust-force pre-commit hook into the current repo.
 set -euo pipefail
 
-ROOT="$(git rev-parse --show-toplevel)"
-HOOK="$ROOT/.git/hooks/pre-commit"
+(( BASH_VERSINFO[0] >= 4 )) || { echo "Bash 4+ required" >&2; exit 1; }
+root="$(git rev-parse --show-toplevel)"
+hook="$root/.git/hooks/pre-commit"
+rf="$(command -v rust-force || true)"
+[ -n "$rf" ] || rf="$root/target/release/rust-force"
+[ -x "$rf" ] || { echo "run cargo build --release first" >&2; exit 1; }
 
-cat > "$HOOK" <<'INNER'
-#!/usr/bin/env bash
-set -euo pipefail
-
-ROOT="$(git rev-parse --show-toplevel)"
-cd "$ROOT"
-
-RF=""
-if command -v rust-force >/dev/null 2>&1; then
-    RF="rust-force"
-elif [ -x "./target/release/rust-force" ]; then
-    RF="./target/release/rust-force"
-elif [ -x "./target/debug/rust-force" ]; then
-    RF="./target/debug/rust-force"
-else
-    echo "rust-force: not built, skipping gate" >&2
-    exit 0
+if [ -e "$hook" ]; then
+  grep -q "rust-force" "$hook" && { echo "already installed"; exit 0; }
+  cp "$hook" "$hook.backup.$(date +%s)"
 fi
 
-mapfile -t files < <(git diff --cached --name-only --diff-filter=ACM -- '*.rs' || true)
-[ ${#files[@]} -eq 0 ] && exit 0
-
-"$RF" scan "${files[@]}"
-INNER
-
-chmod +x "$HOOK"
-echo "installed $HOOK"
+cat > "$hook" <<'HOOK_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(git rev-parse --show-toplevel)"
+rf="$(command -v rust-force || true)"
+[ -n "$rf" ] || rf="$root/target/release/rust-force"
+[ -x "$rf" ] || exit 2
+files=()
+while IFS= read -r -d '' file; do files+=("$file"); done < <(git -C "$root" diff --cached --name-only -z --diff-filter=ACM -- '*.rs')
+[ "${#files[@]}" -eq 0 ] || "$rf" scan --index "${files[@]}"
+HOOK_EOF
+chmod +x "$hook"

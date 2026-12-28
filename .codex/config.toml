@@ -1,3 +1,2 @@
-# Codex's notify fires on shell-tool invocations; `apply_patch` is
-# covered by the pre-commit hook (see scripts/install-hooks.sh).
-notify = ["bash", "scripts/codex-notify.sh"]
+[features]
+hooks = true

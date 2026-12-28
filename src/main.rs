@@ -1,92 +1,123 @@
 use clap::{Parser, Subcommand};
-use rust_force::report::Severity;
-use rust_force::{config, gate, hooks, integrations, mcp, project_root};
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use rust_force::{autofix, config, gate, hooks, integrations, mcp, project_root};
+use rust_force::report::{Finding, Severity};
+use std::{io::Read, path::{Path, PathBuf}};
 
 #[derive(Parser)]
-#[command(name = "rust-force", version, about = "Rust quality gate")]
-struct Cli { #[command(subcommand)] cmd: Cmd }
+#[command(name="rust-force", version, about="Rust quality and security gate for coding agents")]
+struct Cli { #[command(subcommand)] command: Command }
 
 #[derive(Subcommand)]
-enum Cmd {
-    /// Pre-tool-use hook (JSON on stdin).
+enum Command {
     Hook { agent: String, event: Option<String> },
-    /// Compression gate for one file; candidate read from stdin.
     Compress { #[arg(long)] file: Option<PathBuf> },
-    /// Print the compression contract for a file.
     Contract { #[arg(long)] file: Option<PathBuf> },
-    /// Scan workspace or specific paths (CI / pre-commit).
-    Scan { #[arg(value_name = "PATH")] paths: Vec<PathBuf> },
-    /// Run as an MCP server on stdio.
-    Mcp,
+    Scan { #[arg(long)] index: bool, paths: Vec<PathBuf> },
+    Fix { #[arg(long)] apply: bool, paths: Vec<PathBuf> },
+    Audit, Deny, Freshness, Enforce, Mcp,
 }
 
-fn read_opt(path: &Option<PathBuf>) -> Option<String> {
-    path.as_ref().and_then(|path| std::fs::read_to_string(path).ok())
+fn emit(findings: &[Finding]) -> i32 {
+    println!("{}", serde_json::to_string_pretty(findings).unwrap_or_else(|_| "[]".into()));
+    if findings.iter().any(|f| f.severity == Severity::Error) { 1 } else { 0 }
+}
+fn read_file(path: &Option<PathBuf>) -> Option<String> {
+    path.as_ref().and_then(|p| std::fs::read_to_string(p).ok())
+}
+fn label(path: &Option<PathBuf>, fallback: &str) -> String {
+    path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| fallback.into())
 }
 
-fn label(path: &Option<PathBuf>, default: &str) -> String {
-    path.as_ref().map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_else(|| default.into())
-}
-
-fn run_hook(agent: &str, event: Option<&str>, root: &Path) -> anyhow::Result<()> {
-    let outcome = hooks::handle_stdin(agent, event, root)?;
-    if let Some(context) = &outcome.context {
-        println!("{}", integrations::Agent::for_name(agent).ctx(context));
-    }
+fn hook(agent: &str, event: Option<&str>, root: &Path) -> ! {
+    let adapter = match integrations::Agent::parse(agent) {
+        Ok(a) => a,
+        Err(e) => { eprintln!("RF905: {e}"); std::process::exit(2); }
+    };
+    let outcome = hooks::handle_stdin(agent, event, root);
     if let Some(reason) = &outcome.reason { eprintln!("{reason}"); }
+    if outcome.code == 0 {
+        if let Some(context) = &outcome.context {
+            println!("{}", adapter.context(event.unwrap_or("PreToolUse"), context));
+        }
+    }
     std::process::exit(outcome.code)
 }
-
-fn run_compress(file: &Option<PathBuf>, root: &Path) -> anyhow::Result<()> {
+fn compress(file: &Option<PathBuf>, root: &Path) -> anyhow::Result<i32> {
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input)?;
-    let file_label = label(file, "<stdin>");
-    let before = read_opt(file);
-    let candidate = if input.trim().is_empty() {
-        before.as_deref().unwrap_or("").to_owned()
-    } else { input };
-    let config = config::load(root)?;
-    let report = gate::check(&file_label, before.as_deref(), &candidate, &config.compression);
+    let before = read_file(file);
+    let after = if input.is_empty() { before.as_deref().unwrap_or("").to_owned() } else { input };
+    let cfg = config::load(root)?;
+    let report = gate::check(&label(file, "<stdin>"), before.as_deref(), &after,
+        &cfg.compression, cfg.enforcement.max_unsafe_blocks);
     println!("{}", serde_json::to_string_pretty(&report)?);
-    std::process::exit(if report.passed { 0 } else { 1 })
+    Ok(if report.passed { 0 } else { 1 })
 }
-
-fn run_contract(file: &Option<PathBuf>, root: &Path) -> anyhow::Result<()> {
-    let file_label = label(file, "<file>");
-    let before = read_opt(file);
-    let config = config::load(root)?;
-    println!("{}", gate::contract(&file_label, before.as_deref(), &config.compression));
-    Ok(())
+fn contract(file: &Option<PathBuf>, root: &Path) -> anyhow::Result<i32> {
+    let cfg = config::load(root)?;
+    let before = read_file(file);
+    println!("{}", gate::contract(&label(file, "<file>"), before.as_deref(), &cfg.compression));
+    Ok(0)
 }
-
-fn run_scan(paths: &[PathBuf], root: &Path) -> anyhow::Result<()> {
-    let config = config::load(root)?;
-    let findings = if paths.is_empty() {
-        gate::scan_project(root, &config.compression)?
+fn scan(index: bool, paths: &[PathBuf], root: &Path) -> anyhow::Result<i32> {
+    let cfg = config::load(root)?;
+    let fs = if paths.is_empty() {
+        gate::scan_project(root, &cfg.compression, cfg.enforcement.max_unsafe_blocks, &cfg.enforcement.ignore_paths)?
+    } else if index {
+        gate::scan_git_index(root, paths, &cfg.compression, cfg.enforcement.max_unsafe_blocks)?
     } else {
-        gate::scan_files(root, paths, &config.compression)?
+        gate::scan_files(root, paths, &cfg.compression, cfg.enforcement.max_unsafe_blocks, &cfg.enforcement.ignore_paths)?
     };
-    let passed = !findings.iter().any(|finding| finding.severity == Severity::Error);
-    println!("{}", serde_json::to_string_pretty(&findings)?);
-    std::process::exit(if passed { 0 } else { 1 })
+    Ok(emit(&fs))
+}
+fn fix(apply: bool, paths: Vec<PathBuf>, root: &Path) -> anyhow::Result<i32> {
+    let cfg = config::load(root)?;
+    anyhow::ensure!(!apply || cfg.enforcement.auto_fix, "auto_fix is disabled in .rust-force.json");
+    let paths = if paths.is_empty() { rust_force::inspect::source_files(root, &cfg.enforcement.ignore_paths)? } else { paths };
+    let mut failed = false;
+    for path in paths {
+        match autofix::fix_file(root, &path) {
+            Ok(r) => {
+                let state = if !r.revalidated { failed = true; "ABORTED" }
+                    else if apply && !r.applied.is_empty() { "APPLIED" }
+                    else if !r.applied.is_empty() { "DRY-RUN" } else { "CLEAN" };
+                println!("[{state}] {} {}", r.file, r.applied.len());
+                for item in r.skipped { eprintln!("{item}"); }
+            }
+            Err(e) => { eprintln!("{}: {e}", path.display()); failed = true; }
+        }
+    }
+    Ok(if failed { 1 } else { 0 })
+}
+fn enforce(kind: &str, root: &Path) -> anyhow::Result<i32> {
+    let cfg = config::load(root)?;
+    let fs = match kind {
+        "audit" => integrations::run_audit(root, cfg.enforcement.strict_tool_missing),
+        "deny" => integrations::run_deny(root, cfg.enforcement.strict_tool_missing),
+        "freshness" => integrations::run_freshness(root, cfg.enforcement.strict_tool_missing),
+        _ => integrations::run_enforcement(root, &cfg.enforcement),
+    };
+    Ok(emit(&fs))
 }
 
-async fn dispatch(command: Cmd, root: &Path) -> anyhow::Result<()> {
+async fn run(command: Command, root: &Path) -> anyhow::Result<i32> {
     match command {
-        Cmd::Hook { agent, event } => run_hook(&agent, event.as_deref(), root)?,
-        Cmd::Compress { file } => run_compress(&file, root)?,
-        Cmd::Contract { file } => run_contract(&file, root)?,
-        Cmd::Scan { paths } => run_scan(&paths, root)?,
-        Cmd::Mcp => mcp::serve(root).await?,
+        Command::Hook { agent, event } => hook(&agent, event.as_deref(), root),
+        Command::Compress { file } => compress(&file, root),
+        Command::Contract { file } => contract(&file, root),
+        Command::Scan { index, paths } => scan(index, &paths, root),
+        Command::Fix { apply, paths } => fix(apply, paths, root),
+        Command::Audit => enforce("audit", root),
+        Command::Deny => enforce("deny", root),
+        Command::Freshness => enforce("freshness", root),
+        Command::Enforce => enforce("all", root),
+        Command::Mcp => { mcp::serve(root).await?; Ok(0) }
     }
-    Ok(())
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let root = project_root::find()?;
-    dispatch(Cli::parse().cmd, &root).await
+    let code = run(Cli::parse().command, &root).await?;
+    std::process::exit(code)
 }

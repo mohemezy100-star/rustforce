@@ -1,145 +1,164 @@
-use rust_force::config::CompressionConfig;
-use rust_force::engine;
-use rust_force::gate;
-use rust_force::integrations::Agent;
+use rust_force::{config::CompressionConfig, engine, gate, hooks, report::Severity, security};
 use serde_json::json;
+use std::path::Path;
 
 fn loose() -> CompressionConfig {
-    CompressionConfig {
-        min_lines_for_ratio: 1_000_000,
-        ..Default::default()
-    }
-}
-
-// ── compression gate ────────────────────────────────────────────────
-
-#[test]
-fn blocks_uncompressed_rewrite() {
-    let before = "pub fn a(x: u32) -> u32 {\n    let mut s = 0;\n    for i in 0..x {\n        s += i;\n    }\n    s\n}\n\
-                  pub fn b(x: u32) -> u32 {\n    let mut s = 1;\n    for i in 1..x {\n        s *= i;\n    }\n    s\n}\n";
-    let cfg = CompressionConfig { min_lines_for_ratio: 4, ..Default::default() };
-    let r = gate::check("src/lib.rs", Some(before), before, &cfg);
-    assert!(!r.passed);
-    assert!(r.findings.iter().any(|f| f.rule == "RF500"));
-    assert!(r.ceiling < r.after_lines);
+    CompressionConfig { min_lines_for_ratio: 10_000, ..Default::default() }
 }
 
 #[test]
-fn accepts_compressed_rewrite() {
-    let before = "pub fn sum(xs: &[i32]) -> i32 {\n    let mut s = 0;\n    for x in xs {\n        s += *x;\n    }\n    return s;\n}\n\
-                  pub fn max(xs: &[i32]) -> i32 {\n    let mut m = i32::MIN;\n    for x in xs {\n        if *x > m {\n            m = *x;\n        }\n    }\n    m\n}\n";
-    let after = "pub fn sum(xs: &[i32]) -> i32 { xs.iter().sum() }\n\
-                 pub fn max(xs: &[i32]) -> i32 { xs.iter().copied().max().unwrap_or(i32::MIN) }\n";
-    let cfg = CompressionConfig { min_lines_for_ratio: 4, ..Default::default() };
-    let r = gate::check("src/lib.rs", Some(before), after, &cfg);
-    assert!(r.passed, "{:?}", r.findings);
-    assert!(r.ratio.unwrap() < 0.75);
+fn compression_budget_blocks_uncompressed_rewrite() {
+    let source = "pub fn a() -> u32 {\n let mut x=0;\n for i in 0..10 { x+=i; }\n x\n}\npub fn b() -> u32 {\n let mut x=1;\n for i in 1..10 { x*=i; }\n x\n}\n";
+    let cfg = CompressionConfig { min_lines_for_ratio: 1, ..Default::default() };
+    let report = gate::check("src/lib.rs", Some(source), source, &cfg, 0);
+    assert!(!report.passed);
+    assert!(report.findings.iter().any(|f| f.rule == "RF500"));
 }
 
 #[test]
-fn detects_wrapper_verbose_if_and_tail_return() {
-    let src = "pub fn a(x: u32) -> u32 { b(x) }\n\
-               pub fn b(x: u32) -> u32 { x }\n\
-               pub fn c(x: u32) -> u32 { if x > 0 { return 1 } else { return 2 } }\n\
-               pub fn d() -> u32 { let y = 1; return y; }\n";
-    let r = gate::check("src/lib.rs", None, src, &loose());
-    for rule in ["RF513", "RF550", "RF553"] {
-        assert!(r.findings.iter().any(|f| f.rule == rule), "missing {rule}: {:?}", r.findings);
-    }
+fn unsafe_ast_constructs_are_counted() {
+    let source = "pub unsafe fn a() {}\npub struct S;\nunsafe impl Send for S {}\npub unsafe trait T {}\npub fn b() { unsafe { let _ = 1; } }\n";
+    let report = gate::check("src/lib.rs", None, source, &loose(), 0);
+    let finding = report.findings.iter().find(|f| f.rule == "RF520").unwrap();
+    assert!(finding.message.contains("4"), "{}", finding.message);
 }
 
 #[test]
-fn detects_dead_let_in_unit_block() {
-    let src = "pub fn f(x: &mut Vec<u32>) { let y = x.pop(); }\n";
-    let r = gate::check("src/lib.rs", None, src, &loose());
-    assert!(r.findings.iter().any(|f| f.rule == "RF551"));
+fn cfg_test_is_skipped_but_cfg_not_test_is_scanned() {
+    let test = "#[cfg(test)]\nmod tests { pub fn f() { return; } }\n";
+    assert!(!gate::check("src/lib.rs", None, test, &loose(), 0).findings.iter().any(|f| f.rule == "RF553"));
+    let prod = "#[cfg(not(test))]\npub fn f() { return; }\n";
+    assert!(gate::check("src/lib.rs", None, prod, &loose(), 0).findings.iter().any(|f| f.rule == "RF553"));
 }
 
 #[test]
-fn detects_clone_on_temporary() {
-    let src = "pub fn f() -> String { String::from(\"x\").clone() }\n";
-    let r = gate::check("src/lib.rs", None, src, &loose());
-    assert!(r.findings.iter().any(|f| f.rule == "RF552"));
-}
-
-// ── hook pipeline ───────────────────────────────────────────────────
-
-#[test]
-fn hook_blocks_uncompressed_write() {
-    let root = tempfile::tempdir().expect("tempdir");
-    let src = root.path().join("src");
-    std::fs::create_dir_all(&src).unwrap();
-    std::fs::write(
-        root.path().join(".rust-force.json"),
-        r#"{"compression":{"min_lines_for_ratio":4}}"#,
-    )
-    .unwrap();
-    let existing = src.join("lib.rs");
-    let long = "pub fn a(x: u32) -> u32 {\n    let mut s = 0;\n    for i in 0..x {\n        s += i;\n    }\n    s\n}\n\
-                pub fn b(x: u32) -> u32 {\n    let mut s = 1;\n    for i in 1..x {\n        s *= i;\n    }\n    s\n}\n";
-    std::fs::write(&existing, long).unwrap();
-    let payload = json!({
-        "hook_event_name": "PreToolUse",
-        "tool_name": "Write",
-        "tool_input": { "file_path": existing, "content": long }
-    });
-    let o = rust_force::hooks::evaluate("claude", None, root.path(), &payload);
-    assert_eq!(o.code, 2);
-    assert!(o.reason.unwrap_or_default().contains("RF500"));
-}
-
-#[test]
-fn edit_tool_routes_through_gate() {
+fn invalid_config_fails_closed() {
     let root = tempfile::tempdir().unwrap();
-    let src = root.path().join("src");
-    std::fs::create_dir_all(&src).unwrap();
-    std::fs::write(
-        root.path().join(".rust-force.json"),
-        r#"{"compression":{"min_lines_for_ratio":4}}"#,
-    )
-    .unwrap();
-    let f = src.join("lib.rs");
-    let long = "pub fn a(x: u32) -> u32 {\n    let mut s = 0;\n    for i in 0..x {\n        s += i;\n    }\n    s\n}\n\
-                pub fn b(x: u32) -> u32 {\n    let mut s = 1;\n    for i in 1..x {\n        s *= i;\n    }\n    s\n}\n";
-    std::fs::write(&f, long).unwrap();
-
-    let input = json!({
-        "file_path": f,
-        "old_string": "    s\n}",
-        "new_string": "    let _ = s;\n    s\n}"
-    });
-    let o = engine::tool_hook("claude", root.path(), "Edit", &input, "");
-    assert_eq!(o.code, 2, "Edit must pass through the gate: {:?}", o.reason);
+    std::fs::write(root.path().join(".rust-force.json"), "{invalid").unwrap();
+    let outcome = engine::tool_hook("claude", root.path(), "Write",
+        &json!({"file_path":"a.rs","cwd":root.path(),"content":"fn x(){}"}), "");
+    assert_eq!(outcome.code, 2);
+    assert!(outcome.reason.unwrap().contains("RF900"));
 }
 
 #[test]
-fn dangerous_bash_is_blocked() {
+fn missing_write_path_fails_closed() {
     let root = tempfile::tempdir().unwrap();
-    let input = json!({"command": "rm -rf /"});
-    let o = engine::tool_hook("claude", root.path(), "Bash", &input, "");
-    assert_eq!(o.code, 2);
-    assert!(o.reason.unwrap_or_default().contains("RF100"));
-}
-
-// ── agent adapters ──────────────────────────────────────────────────
-
-#[test]
-fn claude_and_qoder_share_output_format() {
-    let c = Agent::for_name("claude").ctx("hi");
-    let q = Agent::for_name("qoder").ctx("hi");
-    assert_eq!(c, q);
-    assert_eq!(c["hookSpecificOutput"]["hookEventName"], "PreToolUse");
-    assert_eq!(c["hookSpecificOutput"]["additionalContext"], "hi");
+    let outcome = engine::tool_hook("claude", root.path(), "Write",
+        &json!({"content":"fn x(){}"}), "");
+    assert_eq!(outcome.code, 2);
+    assert!(outcome.reason.unwrap().contains("RF903"));
 }
 
 #[test]
-fn codex_uses_system_message() {
-    let c = Agent::for_name("codex").ctx("hi");
-    assert_eq!(c["systemMessage"], "hi");
+fn edit_must_match_exactly_once() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("src")).unwrap();
+    std::fs::write(root.path().join("src/lib.rs"), "fn x() {}\nfn x() {}\n").unwrap();
+    let payload = json!({"file_path":"src/lib.rs","cwd":root.path(),
+        "old_string":"fn x() {}","new_string":"fn y() {}"});
+    let outcome = engine::tool_hook("claude", root.path(), "Edit", &payload, "");
+    assert_eq!(outcome.code, 2);
+    assert!(outcome.reason.unwrap().contains("RF901"));
 }
 
 #[test]
-fn unknown_agent_falls_back_to_claude() {
-    let u = Agent::for_name("some-future-agent").ctx("hi");
-    assert_eq!(u["hookSpecificOutput"]["additionalContext"], "hi");
+fn edit_with_unmatched_search_fails_closed() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("src")).unwrap();
+    std::fs::write(root.path().join("src/lib.rs"), "fn x() {}\n").unwrap();
+    let payload = json!({"file_path":"src/lib.rs","cwd":root.path(),
+        "old_string":"missing","new_string":"fn y() {}"});
+    assert_eq!(engine::tool_hook("claude", root.path(), "Edit", &payload, "").code, 2);
+}
+
+#[test]
+fn patch_traversal_and_unrecognized_patch_are_denied() {
+    let root = tempfile::tempdir().unwrap();
+    let traversal = engine::tool_hook("claude", root.path(), "apply_patch",
+        &json!({"patch":"*** Begin Patch\n*** Add File: ../../outside.rs\n+fn x(){}\n*** End Patch"}), "");
+    assert_eq!(traversal.code, 2);
+    assert!(traversal.reason.unwrap().contains("RF111"));
+    let opaque = engine::tool_hook("claude", root.path(), "apply_patch", &json!({"patch":"opaque"}), "");
+    assert_eq!(opaque.code, 2);
+    assert!(opaque.reason.unwrap().contains("RF902"));
+}
+
+#[test]
+fn codex_apply_patch_command_payload_is_supported() {
+    let root = tempfile::tempdir().unwrap();
+    let patch = r#"*** Begin Patch
+*** Add File: src/new.rs
++pub fn f() {}
+*** End Patch"#;
+    let outcome = engine::tool_hook("codex", root.path(), "apply_patch", &json!({"command":patch}), "");
+    assert_eq!(outcome.code, 0, "{:?}", outcome.reason);
+}
+
+#[cfg(unix)]
+#[test]
+fn capability_io_rejects_symlinks_and_escape() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let secret = outside.path().join("secret.rs");
+    std::fs::write(&secret, "fn secret() {}").unwrap();
+    symlink(&secret, root.path().join("link.rs")).unwrap();
+    assert!(security::safe_read(root.path(), None, Path::new("link.rs")).is_err());
+    assert!(security::safe_write_if_unchanged(root.path(), None, Path::new("link.rs"), "fn secret() {}", b"bad").is_err());
+    assert!(security::check_file_target(root.path(), None, Path::new("../secret.rs")).is_some());
+    assert_eq!(std::fs::read_to_string(secret).unwrap(), "fn secret() {}");
+}
+
+#[test]
+fn autofix_write_rejects_stale_source() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("a.rs"), "fn original() {}\n").unwrap();
+    std::fs::write(root.path().join("a.rs"), "fn changed() {}\n").unwrap();
+    let error = security::safe_write_if_unchanged(root.path(), None, Path::new("a.rs"),
+        "fn original() {}\\n", b"fn fixed() {}\n").unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(std::fs::read_to_string(root.path().join("a.rs")).unwrap(), "fn changed() {}\\n");
+}
+
+#[test]
+fn relative_paths_resolve_from_supplied_cwd() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("src")).unwrap();
+    std::fs::write(root.path().join("src/lib.rs"), "pub fn f() { return; }\n").unwrap();
+    assert!(security::safe_read(root.path(), Some(root.path()), Path::new("src/lib.rs")).unwrap().contains("return"));
+}
+
+#[test]
+fn missing_scan_file_is_an_error() {
+    let root = tempfile::tempdir().unwrap();
+    let findings = gate::scan_files(root.path(), &[Path::new("missing.rs").into()], &loose(), 0, &[]).unwrap();
+    assert!(findings.iter().any(|f| f.rule == "RF116" && f.severity == Severity::Error));
+}
+
+#[test]
+fn secrets_are_reported_without_echoing_values() {
+    let key = "AKIA1234567890ABCDEF";
+    let findings = security::scan_text("src/lib.rs", key);
+    assert_eq!(findings.len(), 1);
+    assert!(!findings[0].message.contains(key));
+}
+
+#[test]
+fn post_tool_use_reports_without_blocking() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("src")).unwrap();
+    std::fs::write(root.path().join("src/lib.rs"), "pub fn f() { return; }\n").unwrap();
+    let payload = json!({"hook_event_name":"PostToolUse","tool_input":{
+        "file_path":"src/lib.rs","cwd":root.path()}});
+    let outcome = hooks::evaluate("claude", None, root.path(), &payload);
+    assert_eq!(outcome.code, 0);
+    assert!(outcome.reason.is_some());
+}
+
+#[test]
+fn invalid_rust_is_a_gate_error() {
+    let report = gate::check("bad.rs", None, "fn broken(", &loose(), 0);
+    assert!(!report.passed);
+    assert!(report.findings.iter().any(|f| f.rule == "RF505"));
 }

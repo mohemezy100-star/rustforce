@@ -1,26 +1,53 @@
-use crate::engine::tool_hook;
-use anyhow::{Context, Result};
+use crate::{engine, gate, report::Finding};
 use serde_json::Value;
-use std::io::Read;
-use std::path::Path;
+use std::{io::Read, path::{Path, PathBuf}};
 
 #[derive(Debug, Clone)]
 pub struct Outcome { pub code: i32, pub reason: Option<String>, pub context: Option<String> }
-
 impl Outcome {
     pub fn allow() -> Self { Self { code: 0, reason: None, context: None } }
-    pub fn block(r: impl Into<String>) -> Self { Self { code: 2, reason: Some(r.into()), context: None } }
-    pub fn warn(r: impl Into<String>) -> Self { Self { code: 0, reason: Some(r.into()), context: None } }
-    pub fn ctx(mut self, c: Option<String>) -> Self { self.context = c; self }
+    pub fn block(reason: impl Into<String>) -> Self { Self { code: 2, reason: Some(reason.into()), context: None } }
+    pub fn warn(reason: impl Into<String>) -> Self { Self { code: 0, reason: Some(reason.into()), context: None } }
+    pub fn ctx(mut self, context: Option<String>) -> Self { self.context = context; self }
 }
 
-pub fn handle_stdin(a: &str, e: Option<&str>, root: &Path) -> Result<Outcome> {
-    let mut s = String::new();
-    std::io::stdin().read_to_string(&mut s)?;
-    Ok(evaluate(a, e, root, &serde_json::from_str(&s).context("bad payload")?))
+pub fn handle_stdin(agent: &str, event: Option<&str>, root: &Path) -> Outcome {
+    let mut input = String::new();
+    if let Err(e) = std::io::stdin().read_to_string(&mut input) {
+        return Outcome::block(format!("RF904: hook input read failed: {e}"));
+    }
+    match serde_json::from_str::<Value>(&input) {
+        Ok(payload) => evaluate(agent, event, root, &payload),
+        Err(e) => Outcome::block(format!("RF904: invalid hook JSON: {e}")),
+    }
 }
 
-pub fn evaluate(a: &str, e: Option<&str>, root: &Path, p: &Value) -> Outcome {
-    tool_hook(a, root, p["tool_name"].as_str().unwrap_or("?"),
-              p.get("tool_input").unwrap_or(&Value::Null), e.unwrap_or(""))
+pub fn evaluate(agent: &str, event_hint: Option<&str>, root: &Path, payload: &Value) -> Outcome {
+    let event = payload.get("hook_event_name").and_then(Value::as_str)
+        .or(event_hint).unwrap_or("PreToolUse");
+    let input = payload.get("tool_input").unwrap_or(&Value::Null);
+    let cwd = payload.get("cwd").and_then(Value::as_str).map(Path::new);
+    if event == "PostToolUse" { return verify_post(root, cwd, input); }
+    if event != "PreToolUse" { return Outcome::allow(); }
+    let tool = payload.get("tool_name").and_then(Value::as_str).unwrap_or("?");
+    engine::tool_hook_at(agent, root, cwd, tool, input, "")
+}
+
+fn verify_post(root: &Path, cwd: Option<&Path>, input: &Value) -> Outcome {
+    let Some(raw) = input.get("file_path").or_else(|| input.get("filePath")).and_then(Value::as_str) else {
+        return Outcome::allow();
+    };
+    let cfg = match crate::config::load(root) {
+        Ok(c) => c,
+        Err(e) => return Outcome::warn(format!("PostToolUse config error: {e}")),
+    };
+    let raw = PathBuf::from(raw);
+    let path = if raw.is_absolute() { raw } else { cwd.unwrap_or(root).join(raw) };
+    let findings = match gate::scan_files(root, &[path], &cfg.compression, cfg.enforcement.max_unsafe_blocks, &cfg.enforcement.ignore_paths) {
+        Ok(v) => v,
+        Err(e) => return Outcome::warn(format!("PostToolUse scan failed: {e}")),
+    };
+    let issues: Vec<&Finding> = findings.iter().filter(|f| f.severity != crate::report::Severity::Info).collect();
+    if issues.is_empty() { return Outcome::allow(); }
+    Outcome::warn(issues.iter().take(8).map(|f| format!("{}: {}", f.rule, f.message)).collect::<Vec<_>>().join("\n"))
 }

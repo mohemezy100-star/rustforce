@@ -1,6 +1,7 @@
+#![forbid(unsafe_code)]
+
+pub mod autofix;
 pub mod config;
-pub mod context;
-pub mod discovery;
 pub mod engine;
 pub mod error;
 pub mod gate;
