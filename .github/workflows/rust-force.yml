@@ -25,6 +25,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Confirm branch target
+        run: test "$GITHUB_REF_NAME" = "feature/rust-force-bootstrap-2026-12-28"
       - name: Check formatting
         run: cargo fmt --all -- --check
         continue-on-error: true
