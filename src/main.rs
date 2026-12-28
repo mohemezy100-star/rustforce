@@ -2,7 +2,7 @@ use clap::{Parser, Subcommand};
 use rust_force::report::Severity;
 use rust_force::{config, gate, hooks, integrations, mcp, project_root};
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(name = "rust-force", version, about = "Rust quality gate")]
@@ -22,58 +22,71 @@ enum Cmd {
     Mcp,
 }
 
-fn read_opt(p: &Option<PathBuf>) -> Option<String> {
-    p.as_ref().and_then(|p| std::fs::read_to_string(p).ok())
+fn read_opt(path: &Option<PathBuf>) -> Option<String> {
+    path.as_ref().and_then(|path| std::fs::read_to_string(path).ok())
 }
 
-fn label(p: &Option<PathBuf>, dflt: &str) -> String {
-    p.as_ref().map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|| dflt.into())
+fn label(path: &Option<PathBuf>, default: &str) -> String {
+    path.as_ref().map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|| default.into())
+}
+
+fn run_hook(agent: &str, event: Option<&str>, root: &Path) -> anyhow::Result<()> {
+    let outcome = hooks::handle_stdin(agent, event, root)?;
+    if let Some(context) = &outcome.context {
+        println!("{}", integrations::Agent::for_name(agent).ctx(context));
+    }
+    if let Some(reason) = &outcome.reason { eprintln!("{reason}"); }
+    std::process::exit(outcome.code)
+}
+
+fn run_compress(file: &Option<PathBuf>, root: &Path) -> anyhow::Result<()> {
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input)?;
+    let file_label = label(file, "<stdin>");
+    let before = read_opt(file);
+    let candidate = if input.trim().is_empty() {
+        before.as_deref().unwrap_or("").to_owned()
+    } else { input };
+    let config = config::load(root)?;
+    let report = gate::check(&file_label, before.as_deref(), &candidate, &config.compression);
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    std::process::exit(if report.passed { 0 } else { 1 })
+}
+
+fn run_contract(file: &Option<PathBuf>, root: &Path) -> anyhow::Result<()> {
+    let file_label = label(file, "<file>");
+    let before = read_opt(file);
+    let config = config::load(root)?;
+    println!("{}", gate::contract(&file_label, before.as_deref(), &config.compression));
+    Ok(())
+}
+
+fn run_scan(paths: &[PathBuf], root: &Path) -> anyhow::Result<()> {
+    let config = config::load(root)?;
+    let findings = if paths.is_empty() {
+        gate::scan_project(root, &config.compression)?
+    } else {
+        gate::scan_files(root, paths, &config.compression)?
+    };
+    let passed = !findings.iter().any(|finding| finding.severity == Severity::Error);
+    println!("{}", serde_json::to_string_pretty(&findings)?);
+    std::process::exit(if passed { 0 } else { 1 })
+}
+
+async fn dispatch(command: Cmd, root: &Path) -> anyhow::Result<()> {
+    match command {
+        Cmd::Hook { agent, event } => run_hook(&agent, event.as_deref(), root)?,
+        Cmd::Compress { file } => run_compress(&file, root)?,
+        Cmd::Contract { file } => run_contract(&file, root)?,
+        Cmd::Scan { paths } => run_scan(&paths, root)?,
+        Cmd::Mcp => mcp::serve(root).await?,
+    }
+    Ok(())
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let root = project_root::find()?;
-    match Cli::parse().cmd {
-        Cmd::Hook { agent, event } => {
-            let o = hooks::handle_stdin(&agent, event.as_deref(), &root)?;
-            if let Some(c) = &o.context {
-                println!("{}", integrations::Agent::for_name(&agent).ctx(c));
-            }
-            if let Some(r) = &o.reason { eprintln!("{r}"); }
-            std::process::exit(o.code);
-        }
-        Cmd::Compress { file } => {
-            let mut buf = String::new();
-            std::io::stdin().read_to_string(&mut buf)?;
-            let label = label(&file, "<stdin>");
-            let before = read_opt(&file);
-            let candidate = if buf.trim().is_empty() {
-                before.as_deref().unwrap_or("").to_string()
-            } else { buf };
-            let cfg = config::load(&root)?;
-            let r = gate::check(&label, before.as_deref(), &candidate, &cfg.compression);
-            println!("{}", serde_json::to_string_pretty(&r)?);
-            std::process::exit(if r.passed { 0 } else { 1 });
-        }
-        Cmd::Contract { file } => {
-            let label = label(&file, "<file>");
-            let before = read_opt(&file);
-            let cfg = config::load(&root)?;
-            println!("{}", gate::contract(&label, before.as_deref(), &cfg.compression));
-        }
-        Cmd::Scan { paths } => {
-            let cfg = config::load(&root)?;
-            let findings = if paths.is_empty() {
-                gate::scan_project(&root, &cfg.compression)?
-            } else {
-                gate::scan_files(&root, &paths, &cfg.compression)?
-            };
-            let pass = !findings.iter().any(|f| f.severity == Severity::Error);
-            println!("{}", serde_json::to_string_pretty(&findings)?);
-            std::process::exit(if pass { 0 } else { 1 });
-        }
-        Cmd::Mcp => mcp::serve(&root).await?,
-    }
-    Ok(())
+    dispatch(Cli::parse().cmd, &root).await
 }
