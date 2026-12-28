@@ -33,7 +33,11 @@ fn confined(root: &Path, cwd: Option<&Path>, path: &Path) -> io::Result<(Dir, Pa
     let base = if path.is_absolute() { PathBuf::new() } else {
         std::fs::canonicalize(cwd.unwrap_or(&root))?
     };
-    let absolute = crate::util::normalize(if path.is_absolute() { path } else { &base.join(path) });
+    let absolute = if path.is_absolute() {
+        crate::util::normalize(path)
+    } else {
+        crate::util::normalize(&base.join(path))
+    };
     let relative = absolute.strip_prefix(&root).map_err(|_| invalid_path(format!("path outside root: {}", path.display())))?;
     if relative.as_os_str().is_empty() || relative.components().any(|c| !matches!(c, Component::Normal(_))) {
         return Err(invalid_path("invalid or empty relative path"));

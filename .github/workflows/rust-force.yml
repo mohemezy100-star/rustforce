@@ -11,7 +11,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: rust-force-v2-${{ github.ref }}
+  group: rust-force-v3-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
