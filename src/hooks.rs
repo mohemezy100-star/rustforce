@@ -29,7 +29,12 @@ pub fn evaluate(agent: &str, event_hint: Option<&str>, root: &Path, payload: &Va
     let cwd = payload.get("cwd").and_then(Value::as_str).map(Path::new);
     if event == "PostToolUse" { return verify_post(root, cwd, input); }
     if event != "PreToolUse" { return Outcome::allow(); }
-    let tool = payload.get("tool_name").and_then(Value::as_str).unwrap_or("?");
+    let Some(tool) = payload.get("tool_name").and_then(Value::as_str) else {
+        return Outcome::block("RF904: missing tool_name");
+    };
+    if !input.is_object() {
+        return Outcome::block("RF904: tool_input must be an object");
+    }
     engine::tool_hook_at(agent, root, cwd, tool, input, "")
 }
 

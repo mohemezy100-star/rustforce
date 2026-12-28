@@ -22,7 +22,8 @@ fn patch_targets(root: &Path, patch: &str, findings: &mut Vec<Finding>) {
     for line in patch.lines() {
         let targets: Vec<String> = if let Some(v) = line.strip_prefix("diff --git ") {
             let parts: Vec<_> = v.split_whitespace().collect();
-            if parts.len() != 2 || parts.iter().any(|p| p.starts_with('"')) {
+            if parts.len() != 2 || !parts[0].starts_with("a/") || !parts[1].starts_with("b/")
+                || parts.iter().any(|p| p.starts_with('"')) {
                 findings.push(finding!("RF902", Error, "unrecognized or quoted git diff target"));
                 continue;
             }

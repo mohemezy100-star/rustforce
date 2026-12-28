@@ -41,7 +41,6 @@ fn result(id: Value, mut body: Value, modern: bool, cacheable: bool) -> Value {
     json!({"jsonrpc":"2.0","id":id,"result":body})
 }
 fn tools() -> Vec<Value> {
-    let annotations = json!({"readOnlyHint":true,"destructiveHint":false});
     vec![
         json!({"name":"check_compression","description":"Validate candidate Rust source before writing.",
             "inputSchema":{"type":"object","properties":{"file":{"type":"string"},"before":{"type":"string"},"after":{"type":"string"}},"required":["after"]},

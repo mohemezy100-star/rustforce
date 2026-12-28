@@ -95,7 +95,7 @@ impl Metrics {
 impl<'ast> Visit<'ast> for Metrics {
     fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
         if cfg_test(&i.attrs) { return; }
-        self.unsafe_items += usize::from(i.sig.unsafety.is_some());
+        self.unsafe_items += if i.sig.unsafety.is_some() { 1 } else { 0 };
         self.items += 1;
         self.push(i.sig.ident.to_string(), i.span(), wrapper(&i.block, &i.sig));
         self.scan_block(&i.block, is_unit(&i.sig));
@@ -108,7 +108,7 @@ impl<'ast> Visit<'ast> for Metrics {
     }
     fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
         if cfg_test(&i.attrs) { return; }
-        self.unsafe_items += usize::from(i.sig.unsafety.is_some());
+        self.unsafe_items += if i.sig.unsafety.is_some() { 1 } else { 0 };
         self.items += 1;
         self.push(i.sig.ident.to_string(), i.span(), !self.trait_impl && wrapper(&i.block, &i.sig));
         self.scan_block(&i.block, is_unit(&i.sig));
@@ -120,21 +120,21 @@ impl<'ast> Visit<'ast> for Metrics {
         }
     }
     fn visit_trait_item_fn(&mut self, i: &'ast syn::TraitItemFn) {
-        self.unsafe_items += usize::from(i.sig.unsafety.is_some());
+        self.unsafe_items += if i.sig.unsafety.is_some() { 1 } else { 0 };
         visit::visit_trait_item_fn(self, i);
     }
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
-        self.unsafe_items += usize::from(i.unsafety.is_some());
+        self.unsafe_items += if i.unsafety.is_some() { 1 } else { 0 };
         self.items += 1;
         let old = self.trait_impl; self.trait_impl = i.trait_.is_some();
         visit::visit_item_impl(self, i); self.trait_impl = old;
     }
     fn visit_item_trait(&mut self, i: &'ast syn::ItemTrait) {
-        self.unsafe_items += usize::from(i.unsafety.is_some());
+        self.unsafe_items += if i.unsafety.is_some() { 1 } else { 0 };
         self.items += 1; visit::visit_item_trait(self, i);
     }
     fn visit_item_foreign_mod(&mut self, i: &'ast syn::ItemForeignMod) {
-        self.unsafe_items += usize::from(i.unsafety.is_some());
+        self.unsafe_items += if i.unsafety.is_some() { 1 } else { 0 };
         visit::visit_item_foreign_mod(self, i);
     }
     fn visit_expr_unsafe(&mut self, i: &'ast syn::ExprUnsafe) {

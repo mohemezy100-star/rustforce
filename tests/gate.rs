@@ -203,6 +203,25 @@ fn post_tool_use_scans_apply_patch_target() {
 }
 
 #[test]
+fn pre_tool_hook_rejects_missing_tool_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    let outcome = hooks::evaluate("claude", None, root.path(), &json!({
+        "hook_event_name":"PreToolUse",
+        "tool_input":{}
+    }));
+    assert_eq!(outcome.code, 2);
+    assert!(outcome.reason.unwrap().contains("tool_name"));
+}
+
+#[cfg(unix)]
+#[test]
+fn path_with_parent_component_is_rejected_even_when_it_normalizes_inside() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("file.rs"), "fn x() {}").unwrap();
+    assert!(security::safe_read(root.path(), None, Path::new("dir/../file.rs")).is_err());
+}
+
+#[test]
 fn invalid_rust_is_a_gate_error() {
     let report = gate::check("bad.rs", None, "fn broken(", &loose(), 0);
     assert!(!report.passed);

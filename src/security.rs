@@ -26,6 +26,9 @@ fn invalid_path(message: impl Into<String>) -> io::Error {
 }
 
 fn confined(root: &Path, cwd: Option<&Path>, path: &Path) -> io::Result<(Dir, PathBuf)> {
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(invalid_path("parent-directory components are not permitted"));
+    }
     let root = std::fs::canonicalize(root)?;
     let base = if path.is_absolute() { PathBuf::new() } else {
         std::fs::canonicalize(cwd.unwrap_or(&root))?
