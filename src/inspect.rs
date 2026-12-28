@@ -6,7 +6,7 @@ pub fn source_files(root: &Path) -> Vec<PathBuf> {
         .filter_entry(|e| !skip(e.path()))
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_file() && e.path().extension() == Some("rs".as_ref()))
-        .map(Into::into).collect()
+        .map(|entry| entry.into_path()).collect()
 }
 
 fn skip(p: &Path) -> bool {

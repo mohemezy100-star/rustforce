@@ -59,7 +59,7 @@ fn tail_return(block: &syn::Block) -> Option<usize> {
 
 fn verbose_if(block: &syn::Block) -> Option<usize> {
     let syn::Stmt::Expr(syn::Expr::If(ifx), _) = block.stmts.last()? else { return None };
-    let syn::Expr::Block(eb) = &**ifx.else_branch.as_ref()?.1 else { return None };
+    let syn::Expr::Block(eb) = &ifx.else_branch.as_ref()?.1 else { return None };
     let is_ret = |b: &syn::Block| matches!(b.stmts.as_slice(),
         [syn::Stmt::Expr(syn::Expr::Return(r), _)] if r.expr.is_some());
     (is_ret(&ifx.then_branch) && is_ret(&eb.block))
