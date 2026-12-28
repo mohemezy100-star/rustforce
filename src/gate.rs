@@ -95,7 +95,7 @@ impl Metrics {
 impl<'ast> Visit<'ast> for Metrics {
     fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
         if cfg_test(&i.attrs) { return; }
-        self.unsafe_items += if i.sig.safety.is_some() { 1 } else { 0 };
+        self.unsafe_items += if matches!(&i.sig.safety, syn::Safety::Unsafe(_)) { 1 } else { 0 };
         self.items += 1;
         self.push(i.sig.ident.to_string(), i.span(), wrapper(&i.block, &i.sig));
         self.scan_block(&i.block, is_unit(&i.sig));
@@ -108,7 +108,7 @@ impl<'ast> Visit<'ast> for Metrics {
     }
     fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
         if cfg_test(&i.attrs) { return; }
-        self.unsafe_items += if i.sig.safety.is_some() { 1 } else { 0 };
+        self.unsafe_items += if matches!(&i.sig.safety, syn::Safety::Unsafe(_)) { 1 } else { 0 };
         self.items += 1;
         self.push(i.sig.ident.to_string(), i.span(), !self.trait_impl && wrapper(&i.block, &i.sig));
         self.scan_block(&i.block, is_unit(&i.sig));
@@ -120,7 +120,7 @@ impl<'ast> Visit<'ast> for Metrics {
         }
     }
     fn visit_trait_item_fn(&mut self, i: &'ast syn::TraitItemFn) {
-        self.unsafe_items += if i.sig.safety.is_some() { 1 } else { 0 };
+        self.unsafe_items += if matches!(&i.sig.safety, syn::Safety::Unsafe(_)) { 1 } else { 0 };
         visit::visit_trait_item_fn(self, i);
     }
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
