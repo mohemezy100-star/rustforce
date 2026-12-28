@@ -153,6 +153,20 @@ fn missing_scan_file_is_an_error() {
 }
 
 #[test]
+fn high_entropy_secret_is_detected_without_echoing_value() {
+    let value = "aZ9K4mR8vC2xP7nQ5wT1uH6jE3sL9dB4";
+    let findings = security::scan_text("src/lib.rs", &format!("const API_TOKEN = \"{value}\";"));
+    assert!(findings.iter().any(|f| f.rule == "RF128"));
+    assert!(findings.iter().all(|f| !f.message.contains(value)));
+}
+
+#[test]
+fn destructive_device_redirection_is_detected() {
+    let findings = security::scan_command("echo data > /dev/sda");
+    assert!(findings.iter().any(|f| f.rule == "RF103"));
+}
+
+#[test]
 fn secrets_are_reported_without_echoing_values() {
     let key = "AKIA1234567890ABCDEF";
     let findings = security::scan_text("src/lib.rs", key);

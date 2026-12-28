@@ -4,19 +4,21 @@ use std::{io::{self, Read, Seek, SeekFrom, Write}, path::{Component, Path, PathB
 use crate::report::{Finding, Severity};
 
 static SHELL_RULES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| vec![
-    ("RF100", Regex::new(r"(?i)\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+(?:--no-preserve-root\s+)?/(?:\s|$)").expect("static regex")),
-    ("RF100", Regex::new(r"(?i)\brm\s+-[a-z]*f[a-z]*r[a-z]*\s+(?:--no-preserve-root\s+)?/(?:\s|$)").expect("static regex")),
+    ("RF100", Regex::new(r"(?i)\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+(?:--no-preserve-root\s+)?/(?:\*|\s|$)").expect("static regex")),
+    ("RF100", Regex::new(r"(?i)\brm\s+-[a-z]*f[a-z]*r[a-z]*\s+(?:--no-preserve-root\s+)?/(?:\*|\s|$)").expect("static regex")),
     ("RF101", Regex::new(r"(?i)\b(?:curl|wget)\b[^\n|]*\|\s*(?:sh|bash)\b").expect("static regex")),
     ("RF102", Regex::new(r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;?").expect("static regex")),
+    ("RF103", Regex::new(r"(?i)>\s*/dev/(?:sd|nvme|vd|hd)[a-z0-9]*").expect("static regex")),
     ("RF104", Regex::new(r"(?i)\bmkfs(?:\.[a-z0-9]+)?\b").expect("static regex")),
     ("RF105", Regex::new(r"(?i)\bdd\b[^\n]*\bof\s*=\s*/dev/(?:sd|nvme|vd|hd)").expect("static regex")),
 ]);
 static SECRET_RULES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| vec![
+    ("RF122", Regex::new(r#"(?i)\bAWS_SECRET_ACCESS_KEY\b\s*[:=]\s*["']?([A-Za-z0-9/+=]{20,})"#).expect("static regex")),
     ("RF120", Regex::new(r"\bAKIA[0-9A-Z]{16}\b").expect("static regex")),
     ("RF121", Regex::new(r"-----BEGIN [A-Z ]*PRIVATE KEY-----").expect("static regex")),
     ("RF125", Regex::new(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b").expect("static regex")),
     ("RF126", Regex::new(r"\bsk-(?:live-)?[A-Za-z0-9_-]{20,}\b").expect("static regex")),
-    ("RF127", Regex::new(r#"(?i)\b(?:api[_-]?key|secret|token|password|passwd)\b\s*[:=]\s*["']?([A-Za-z0-9_./+=-]{20,})"#).expect("static regex")),
+    ("RF127", Regex::new(r#"(?i)\b(?:api[_-]?key|api[_-]?secret|api[_-]?token|secret|token|password|passwd)\b\s*[:=]\s*["']?([A-Za-z0-9_./+=-]{20,})"#).expect("static regex")),
 ]);
 
 fn invalid_path(message: impl Into<String>) -> io::Error {
@@ -92,10 +94,32 @@ pub fn scan_command(command: &str) -> Vec<Finding> {
         .collect()
 }
 
+fn high_entropy(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() < 24 { return false; }
+    let mut counts = [0usize; 256];
+    for byte in bytes { counts[*byte as usize] += 1; }
+    let len = bytes.len() as f64;
+    counts.iter().filter(|&&n| n > 0).map(|&n| {
+        let p = n as f64 / len;
+        -p * p.log2()
+    }).sum::<f64>() > 4.5
+}
+
 pub fn scan_text(label: &str, text: &str) -> Vec<Finding> {
-    SECRET_RULES.iter().filter(|(_, re)| re.is_match(text))
-        .map(|(rule, _)| Finding::new(*rule, Severity::Warning, format!("possible credential in {label}")))
-        .collect()
+    let mut out = Vec::new();
+    for (rule, regex) in SECRET_RULES.iter() {
+        for captures in regex.captures_iter(text) {
+            out.push(Finding::new(*rule, Severity::Warning,
+                format!("possible credential in {label}")));
+            let value = captures.get(1).or_else(|| captures.get(0)).map_or("", |m| m.as_str());
+            if high_entropy(value) && !out.iter().any(|f: &Finding| f.rule == "RF128") {
+                out.push(Finding::new("RF128", Severity::Warning,
+                    format!("high-entropy credential near secret keyword in {label}")));
+            }
+        }
+    }
+    out
 }
 
 pub fn shell_and_text(command: &str) -> Vec<Finding> {

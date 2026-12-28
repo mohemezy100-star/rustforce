@@ -45,16 +45,16 @@ fn tools() -> Vec<Value> {
     vec![
         json!({"name":"check_compression","description":"Validate candidate Rust source before writing.",
             "inputSchema":{"type":"object","properties":{"file":{"type":"string"},"before":{"type":"string"},"after":{"type":"string"}},"required":["after"]},
-            "annotations":annotations}),
+            "annotations":{"readOnlyHint":true,"destructiveHint":false}}),
         json!({"name":"compression_contract","description":"Return the source contract.",
             "inputSchema":{"type":"object","properties":{"file":{"type":"string"},"before":{"type":"string"}}},
-            "annotations":annotations}),
+            "annotations":{"readOnlyHint":true,"destructiveHint":false}}),
         json!({"name":"scan_workspace","description":"Read-only Rust workspace security and quality scan.",
             "inputSchema":{"type":"object","properties":{}},
-            "annotations":annotations}),
+            "annotations":{"readOnlyHint":true,"destructiveHint":false}}),
         json!({"name":"check_file","description":"Read-only scan for one Rust file under the workspace.",
             "inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]},
-            "annotations":annotations}),
+            "annotations":{"readOnlyHint":true,"destructiveHint":false}}),
     ]
 }
 fn handle(req: &Value, root: &std::path::Path) -> Option<Value> {
