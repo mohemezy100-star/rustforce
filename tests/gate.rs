@@ -71,7 +71,7 @@ fn hook_blocks_uncompressed_write() {
     std::fs::create_dir_all(&src).unwrap();
     std::fs::write(
         root.path().join(".rust-force.json"),
-        r#"{\"compression\":{\"min_lines_for_ratio\":4}}"#,
+        r#"{"compression":{"min_lines_for_ratio":4}}"#,
     )
     .unwrap();
     let existing = src.join("lib.rs");
@@ -95,7 +95,7 @@ fn edit_tool_routes_through_gate() {
     std::fs::create_dir_all(&src).unwrap();
     std::fs::write(
         root.path().join(".rust-force.json"),
-        r#"{\"compression\":{\"min_lines_for_ratio\":4}}"#,
+        r#"{"compression":{"min_lines_for_ratio":4}}"#,
     )
     .unwrap();
     let f = src.join("lib.rs");
